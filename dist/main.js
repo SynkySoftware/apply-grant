@@ -21591,7 +21591,7 @@ var require_core = __commonJS({
       ExitCode2[ExitCode2["Success"] = 0] = "Success";
       ExitCode2[ExitCode2["Failure"] = 1] = "Failure";
     })(ExitCode || (exports2.ExitCode = ExitCode = {}));
-    function exportVariable(name, val) {
+    function exportVariable2(name, val) {
       const convertedVal = (0, utils_1.toCommandValue)(val);
       process.env[name] = convertedVal;
       const filePath = process.env["GITHUB_ENV"] || "";
@@ -21600,11 +21600,11 @@ var require_core = __commonJS({
       }
       (0, command_1.issueCommand)("set-env", { name }, convertedVal);
     }
-    exports2.exportVariable = exportVariable;
-    function setSecret(secret) {
+    exports2.exportVariable = exportVariable2;
+    function setSecret2(secret) {
       (0, command_1.issueCommand)("add-mask", {}, secret);
     }
-    exports2.setSecret = setSecret;
+    exports2.setSecret = setSecret2;
     function addPath(inputPath) {
       const filePath = process.env["GITHUB_PATH"] || "";
       if (filePath) {
@@ -21721,12 +21721,12 @@ Support boolean input list: \`true | True | TRUE | false | False | FALSE\``);
       return process.env[`STATE_${name}`] || "";
     }
     exports2.getState = getState2;
-    function getIDToken2(aud) {
+    function getIDToken3(aud) {
       return __awaiter(this, void 0, void 0, function* () {
         return yield oidc_utils_1.OidcClient.getIDToken(aud);
       });
     }
-    exports2.getIDToken = getIDToken2;
+    exports2.getIDToken = getIDToken3;
     var summary_1 = require_summary();
     Object.defineProperty(exports2, "summary", { enumerable: true, get: function() {
       return summary_1.summary;
@@ -21750,7 +21750,7 @@ Support boolean input list: \`true | True | TRUE | false | False | FALSE\``);
 });
 
 // src/apply-grant/main.ts
-var core3 = __toESM(require_core());
+var core4 = __toESM(require_core());
 
 // src/broker.ts
 var core = __toESM(require_core());
@@ -21836,6 +21836,98 @@ async function extendRun(options, grantId, seconds) {
   return brokerRequest(options, "POST", `/runs/${grantId}/extend`, { seconds });
 }
 
+// src/assume.ts
+var core2 = __toESM(require_core());
+var STS_AUDIENCE = "sts.amazonaws.com";
+var SESSION_NAME = "GitHubActions";
+var MIN_DURATION_SECONDS = 900;
+var MAX_DURATION_SECONDS = 14400;
+var MAX_ATTEMPTS2 = 3;
+function sessionDurationSeconds(expiresAt, now = Date.now()) {
+  const expiry = Date.parse(expiresAt);
+  if (Number.isNaN(expiry)) {
+    return MIN_DURATION_SECONDS;
+  }
+  const remaining = Math.floor((expiry - now) / 1e3);
+  return Math.min(MAX_DURATION_SECONDS, Math.max(MIN_DURATION_SECONDS, remaining));
+}
+function stsMessage(body, status) {
+  try {
+    const parsed = JSON.parse(body);
+    const error = parsed.Error ?? parsed.ErrorResponse?.Error;
+    if (error?.Code || error?.Message) {
+      return `${error.Code ?? "Error"}: ${error.Message ?? ""}`.trim();
+    }
+  } catch {
+  }
+  return `${status}: ${body.slice(0, 300)}`;
+}
+async function assumeRoleWithWebIdentity(request) {
+  const doFetch = request.fetchImpl ?? fetch;
+  const body = new URLSearchParams({
+    Action: "AssumeRoleWithWebIdentity",
+    Version: "2011-06-15",
+    RoleArn: request.roleArn,
+    RoleSessionName: request.sessionName ?? SESSION_NAME,
+    WebIdentityToken: request.token,
+    DurationSeconds: String(request.durationSeconds)
+  });
+  const url = `https://sts.${request.region}.amazonaws.com/`;
+  let lastError = "unknown error";
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS2; attempt += 1) {
+    let response;
+    try {
+      response = await doFetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json"
+        },
+        body: body.toString()
+      });
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      continue;
+    }
+    const text = await response.text();
+    if (response.ok) {
+      const parsed = JSON.parse(text);
+      const credentials = parsed.AssumeRoleWithWebIdentityResponse?.AssumeRoleWithWebIdentityResult?.Credentials;
+      if (!credentials?.AccessKeyId || !credentials.SecretAccessKey || !credentials.SessionToken) {
+        throw new Error("STS returned no credentials");
+      }
+      return {
+        accessKeyId: credentials.AccessKeyId,
+        secretAccessKey: credentials.SecretAccessKey,
+        sessionToken: credentials.SessionToken
+      };
+    }
+    lastError = stsMessage(text, response.status);
+    if (response.status < 500) {
+      break;
+    }
+  }
+  throw new Error(lastError);
+}
+function awsRegion() {
+  return process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || "us-east-1";
+}
+async function reassumeRunRole(roleArn, expiresAt) {
+  const token = await core2.getIDToken(STS_AUDIENCE);
+  const credentials = await assumeRoleWithWebIdentity({
+    roleArn,
+    token,
+    region: awsRegion(),
+    durationSeconds: sessionDurationSeconds(expiresAt)
+  });
+  core2.setSecret(credentials.accessKeyId);
+  core2.setSecret(credentials.secretAccessKey);
+  core2.setSecret(credentials.sessionToken);
+  core2.exportVariable("AWS_ACCESS_KEY_ID", credentials.accessKeyId);
+  core2.exportVariable("AWS_SECRET_ACCESS_KEY", credentials.secretAccessKey);
+  core2.exportVariable("AWS_SESSION_TOKEN", credentials.sessionToken);
+}
+
 // src/plan.ts
 var import_node_fs = require("node:fs");
 function readPlanPayload(planInput) {
@@ -21855,15 +21947,15 @@ function readPlanPayload(planInput) {
 }
 
 // src/state.ts
-var core2 = __toESM(require_core());
+var core3 = __toESM(require_core());
 function saveReleaseState(state) {
-  core2.saveState("synky-grant-id", state.grantId);
-  core2.saveState("synky-api-url", state.apiUrl);
-  core2.saveState("synky-audience", state.audience);
+  core3.saveState("synky-grant-id", state.grantId);
+  core3.saveState("synky-api-url", state.apiUrl);
+  core3.saveState("synky-audience", state.audience);
 }
 function brokerOptions() {
-  const apiUrl = core2.getInput("api-url", { required: true }).trim();
-  const audience = (core2.getInput("oidc-audience") || "synky").trim();
+  const apiUrl = core3.getInput("api-url", { required: true }).trim();
+  const audience = (core3.getInput("oidc-audience") || "synky").trim();
   return { apiUrl, audience };
 }
 
@@ -21886,19 +21978,27 @@ function brokerFailureMessage(error, verb) {
   return `Synky could not ${verb} (${error.status}): ${error.message}`;
 }
 
+// src/apply-grant/approvalMessage.ts
+function approvalWaitMessage(grant) {
+  const request = grant.approvalRequestId ?? "pending";
+  const deletes = grant.deleteTypes.filter(Boolean);
+  if (deletes.length > 0) {
+    return `This plan deletes ${deletes.join(", ")}, so it needs approval in Synky (request ${request}).`;
+  }
+  return `This deploy needs approval in Synky before apply can continue (request ${request}).`;
+}
+
 // src/apply-grant/main.ts
 var sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitForApproval(options, grant, timeoutMinutes, pollSeconds) {
   const deadline = Date.now() + timeoutMinutes * 6e4;
-  core3.info(
-    `This plan deletes ${grant.deleteTypes.join(", ") || "protected resources"}, so it needs approval in Synky (request ${grant.approvalRequestId ?? "pending"}).`
-  );
+  core4.info(approvalWaitMessage(grant));
   let current = grant;
   while (Date.now() < deadline) {
     await sleep2(pollSeconds * 1e3);
     current = await getRun(options, grant.grantId);
     if (current.status === APPLY_GRANTED) {
-      core3.info("Approved. Continuing with the apply.");
+      core4.info("Approved. Continuing with the apply.");
       return current;
     }
     if (current.status === DENIED) {
@@ -21907,7 +22007,7 @@ async function waitForApproval(options, grant, timeoutMinutes, pollSeconds) {
     if (current.status === RELEASED || current.status === EXPIRED) {
       throw new Error(`This run grant is ${current.status}; re-run the workflow.`);
     }
-    core3.info(`Still waiting for approval (status ${current.status}).`);
+    core4.info(`Still waiting for approval (status ${current.status}).`);
   }
   throw new Error(
     `Timed out after ${timeoutMinutes} minute(s) waiting for approval of this deploy.`
@@ -21915,12 +22015,12 @@ async function waitForApproval(options, grant, timeoutMinutes, pollSeconds) {
 }
 async function run() {
   const options = brokerOptions();
-  const grantId = core3.getInput("grant-id", { required: true }).trim();
-  const plan = readPlanPayload(core3.getInput("plan", { required: true }));
-  const waitForApprovalInput = core3.getBooleanInput("wait-for-approval");
-  const timeoutMinutes = Number(core3.getInput("approval-timeout-minutes") || "60");
-  const pollSeconds = Number(core3.getInput("poll-interval-seconds") || "15");
-  const leaseMinutes = Number(core3.getInput("lease-minutes") || "0");
+  const grantId = core4.getInput("grant-id", { required: true }).trim();
+  const plan = readPlanPayload(core4.getInput("plan", { required: true }));
+  const waitForApprovalInput = core4.getBooleanInput("wait-for-approval");
+  const timeoutMinutes = Number(core4.getInput("approval-timeout-minutes") || "60");
+  const pollSeconds = Number(core4.getInput("poll-interval-seconds") || "15");
+  const leaseMinutes = Number(core4.getInput("lease-minutes") || "0");
   saveReleaseState({ ...options, grantId });
   let grant = await requestApplyGrant(options, grantId, plan);
   if (grant.status === AWAITING_APPROVAL) {
@@ -21937,26 +22037,35 @@ async function run() {
   if (leaseMinutes > 0) {
     try {
       grant = await extendRun(options, grantId, Math.round(leaseMinutes * 60));
-      core3.info(`Extended the grant to ${grant.expiresAt} for a long apply.`);
+      core4.info(`Extended the grant to ${grant.expiresAt} for a long apply.`);
     } catch (error) {
       const detail = error instanceof BrokerError ? error.message : String(error);
-      core3.warning(`Could not extend the grant (${detail}); continuing with ${grant.expiresAt}.`);
+      core4.warning(`Could not extend the grant (${detail}); continuing with ${grant.expiresAt}.`);
     }
   }
-  core3.setOutput("grant-id", grant.grantId);
-  core3.setOutput("role-arn", grant.roleArn);
-  core3.setOutput("apply-role-arn", grant.applyRoleArn ?? grant.roleArn);
-  core3.setOutput("expires-at", grant.expiresAt);
-  core3.setOutput("status", grant.status);
-  core3.setOutput("granted-action-count", String(grant.grantedActions.length));
-  core3.info(
-    `Synky granted ${grant.grantedActions.length} action(s) on ${grant.roleArn} until ${grant.expiresAt}. Keep using the same AWS credentials session for terraform apply \u2014 do not re-assume. The grant is revoked when this job ends. For applies longer than a few minutes, set AWS_WEB_IDENTITY_TOKEN_FILE so the AWS provider can refresh the OIDC session (see synky-action README).`
+  try {
+    await reassumeRunRole(grant.applyRoleArn ?? grant.roleArn, grant.expiresAt);
+    core4.info("Renewed the AWS credentials for the run role so the new permissions apply at once.");
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    core4.warning(
+      `Could not renew the AWS credentials after the grant (${detail}). terraform apply may be denied newly granted actions for a few minutes.`
+    );
+  }
+  core4.setOutput("grant-id", grant.grantId);
+  core4.setOutput("role-arn", grant.roleArn);
+  core4.setOutput("apply-role-arn", grant.applyRoleArn ?? grant.roleArn);
+  core4.setOutput("expires-at", grant.expiresAt);
+  core4.setOutput("status", grant.status);
+  core4.setOutput("granted-action-count", String(grant.grantedActions.length));
+  core4.info(
+    `Synky granted ${grant.grantedActions.length} action(s) on ${grant.roleArn} until ${grant.expiresAt}. This step renewed the AWS credentials for that role, so run terraform apply next without assuming the role again. The grant is revoked when this job ends.`
   );
 }
 run().catch((error) => {
   if (error instanceof BrokerError) {
-    core3.setFailed(brokerFailureMessage(error, "grant this apply"));
+    core4.setFailed(brokerFailureMessage(error, "grant this apply"));
     return;
   }
-  core3.setFailed(error instanceof Error ? error.message : String(error));
+  core4.setFailed(error instanceof Error ? error.message : String(error));
 });
